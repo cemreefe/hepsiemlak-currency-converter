@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hepsiemlak TRY Currency Converter
 // @namespace    http://tampermonkey.net/
-// @version      1.2
+// @version      1.4
 // @description  Convert TRY property prices to GBP/USD/EUR on Hepsiemlak
 // @author       You
 // @match        https://www.hepsiemlak.com/*
@@ -20,6 +20,7 @@
     'use strict';
 
     const CURRENCIES = {
+        TRY: { symbol: '₺', flag: '🇹🇷', locale: 'tr-TR' },
         GBP: { symbol: '£', flag: '🇬🇧', locale: 'en-GB' },
         USD: { symbol: '$', flag: '🇺🇸', locale: 'en-US' },
         EUR: { symbol: '€', flag: '🇪🇺', locale: 'de-DE' }
@@ -65,6 +66,16 @@
             minimumFractionDigits: 0,
             maximumFractionDigits: 0
         }).format(amount);
+    }
+
+    function formatCompactPrice(amount, currency) {
+        const config = CURRENCIES[currency];
+        if (amount >= 1000000) {
+            return config.symbol + (amount / 1000000).toFixed(1) + 'M';
+        } else if (amount >= 1000) {
+            return config.symbol + (amount / 1000).toFixed(0) + 'K';
+        }
+        return config.symbol + amount.toFixed(0);
     }
 
     function fetchFromApi(api) {
@@ -124,6 +135,8 @@
         return rateFetchPromise;
     }
 
+    // === LIST VIEW HANDLING ===
+
     function convertPriceElement(priceElement) {
         if (!exchangeRates) return;
 
@@ -167,31 +180,268 @@
         listings.forEach(processListingElement);
     }
 
-    function updateAllConvertedPrices() {
-        const convertedSpans = document.querySelectorAll('.converted-price');
-        convertedSpans.forEach(span => {
-            const tryAmount = parseFloat(span.dataset.tryAmount);
-            if (!isNaN(tryAmount) && exchangeRates) {
-                const rate = exchangeRates[selectedCurrency];
-                const convertedAmount = tryAmount * rate;
-                span.textContent = formatPrice(convertedAmount, selectedCurrency);
-            }
-        });
+    // === MAP VIEW HANDLING ===
+
+    function convertMapMarker(markerElement) {
+        if (!exchangeRates) return;
+
+        const priceMarker = markerElement.querySelector('.price-marker') || markerElement;
+        if (!priceMarker.dataset.price) return;
+
+        const tryAmount = parseFloat(priceMarker.dataset.price);
+        if (isNaN(tryAmount)) return;
+
+        const priceSpan = markerElement.querySelector('.price-marker__price');
+        if (!priceSpan) return;
+
+        priceMarker.dataset.tryAmount = tryAmount;
+        priceMarker.dataset.fxProcessed = 'true';
+
+        const rate = exchangeRates[selectedCurrency];
+        const convertedAmount = tryAmount * rate;
+
+        const firstTextNode = priceSpan.childNodes[0];
+        if (firstTextNode && firstTextNode.nodeType === Node.TEXT_NODE) {
+            firstTextNode.textContent = '\n      ' + formatCompactPrice(convertedAmount, selectedCurrency) + '\n      ';
+        }
+
+        const tlSpan = priceSpan.querySelector('span');
+        if (tlSpan) {
+            tlSpan.style.display = 'none';
+        }
     }
 
-    function observeListings() {
+    function processAllMapMarkers() {
+        const markers = document.querySelectorAll('.js-price-marker');
+        markers.forEach(convertMapMarker);
+    }
+
+    // === MAP REALTY CARD (popup) HANDLING ===
+
+    function convertMapRealtyCard(cardElement) {
+        if (!exchangeRates) return;
+
+        const priceDiv = cardElement.querySelector('.map-realty-card__price');
+        if (!priceDiv) return;
+
+        const strongEl = priceDiv.querySelector('strong');
+        if (!strongEl) return;
+
+        const priceText = strongEl.textContent.trim();
+        const tryAmount = parseTurkishNumber(priceText);
+        if (isNaN(tryAmount)) return;
+
+        priceDiv.dataset.tryAmount = tryAmount;
+        priceDiv.dataset.originalPrice = priceText;
+
+        if (selectedCurrency === 'TRY') {
+            return;
+        }
+
+        const rate = getRate(selectedCurrency);
+        const convertedAmount = tryAmount * rate;
+
+        let convertedSpan = priceDiv.querySelector('.converted-price-card');
+        if (!convertedSpan) {
+            convertedSpan = document.createElement('div');
+            convertedSpan.className = 'converted-price-card';
+            convertedSpan.style.cssText = `
+                color: #2e7d32;
+                font-size: 1.1em;
+                font-weight: 600;
+                margin-top: 4px;
+            `;
+            priceDiv.appendChild(convertedSpan);
+        }
+
+        convertedSpan.dataset.tryAmount = tryAmount;
+        convertedSpan.textContent = formatPrice(convertedAmount, selectedCurrency);
+    }
+
+    function processAllMapRealtyCards() {
+        const cards = document.querySelectorAll('.map-realty-card__inner');
+        cards.forEach(convertMapRealtyCard);
+    }
+
+    // === DETAIL PAGE HANDLING ===
+
+    function convertDetailPagePrice() {
+        if (!exchangeRates) return;
+
+        const priceWrap = document.querySelector('.detail-price-wrap');
+        if (!priceWrap) return;
+
+        const priceEl = priceWrap.querySelector('p.price, p.fz24-text');
+        if (!priceEl) return;
+
+        const priceText = priceEl.textContent.trim().replace(/\s*TL\s*$/, '');
+        const tryAmount = parseTurkishNumber(priceText);
+        if (isNaN(tryAmount)) return;
+
+        priceWrap.dataset.tryAmount = tryAmount;
+
+        if (selectedCurrency === 'TRY') {
+            const existingSpan = priceWrap.querySelector('.converted-price-detail');
+            if (existingSpan) existingSpan.style.display = 'none';
+            return;
+        }
+
+        const rate = getRate(selectedCurrency);
+        const convertedAmount = tryAmount * rate;
+
+        let convertedSpan = priceWrap.querySelector('.converted-price-detail');
+        if (!convertedSpan) {
+            convertedSpan = document.createElement('p');
+            convertedSpan.className = 'converted-price-detail fz24-text';
+            convertedSpan.style.cssText = `
+                display: block;
+                color: #2e7d32;
+                font-size: 24px;
+                font-weight: 600;
+                margin-top: 8px;
+                padding-left: 8px;
+            `;
+            priceWrap.appendChild(convertedSpan);
+        }
+
+        convertedSpan.style.display = 'block';
+        convertedSpan.dataset.tryAmount = tryAmount;
+        convertedSpan.textContent = formatPrice(convertedAmount, selectedCurrency);
+    }
+
+    // === UPDATE ALL PRICES ===
+
+    function getRate(currency) {
+        if (currency === 'TRY') return 1;
+        return exchangeRates[currency];
+    }
+
+    function updateAllConvertedPrices() {
+        const isTRY = selectedCurrency === 'TRY';
+
+        // Update list view prices
+        const convertedSpans = document.querySelectorAll('.converted-price');
+        convertedSpans.forEach(span => {
+            if (isTRY) {
+                span.style.display = 'none';
+            } else {
+                span.style.display = 'block';
+                const tryAmount = parseFloat(span.dataset.tryAmount);
+                if (!isNaN(tryAmount) && exchangeRates) {
+                    const rate = getRate(selectedCurrency);
+                    const convertedAmount = tryAmount * rate;
+                    span.textContent = formatPrice(convertedAmount, selectedCurrency);
+                }
+            }
+        });
+
+        // Update map marker prices
+        const markers = document.querySelectorAll('.price-marker[data-try-amount]');
+        markers.forEach(marker => {
+            const tryAmount = parseFloat(marker.dataset.tryAmount);
+            const priceSpan = marker.querySelector('.price-marker__price');
+            if (!priceSpan) return;
+
+            const tlSpan = priceSpan.querySelector('span');
+            const firstTextNode = priceSpan.childNodes[0];
+
+            if (isTRY) {
+                if (tlSpan) tlSpan.style.display = '';
+                if (firstTextNode && firstTextNode.nodeType === Node.TEXT_NODE) {
+                    const originalPrice = (tryAmount / 1000000).toFixed(1) + 'M';
+                    firstTextNode.textContent = '\n      ' + originalPrice + '\n      ';
+                }
+            } else {
+                if (tlSpan) tlSpan.style.display = 'none';
+                if (!isNaN(tryAmount) && exchangeRates) {
+                    const rate = getRate(selectedCurrency);
+                    const convertedAmount = tryAmount * rate;
+                    if (firstTextNode && firstTextNode.nodeType === Node.TEXT_NODE) {
+                        firstTextNode.textContent = '\n      ' + formatCompactPrice(convertedAmount, selectedCurrency) + '\n      ';
+                    }
+                }
+            }
+        });
+
+        // Update map realty card prices (popups)
+        const cardPrices = document.querySelectorAll('.map-realty-card__price[data-try-amount]');
+        cardPrices.forEach(priceDiv => {
+            const convertedSpan = priceDiv.querySelector('.converted-price-card');
+            
+            if (isTRY) {
+                if (convertedSpan) convertedSpan.style.display = 'none';
+            } else {
+                const tryAmount = parseFloat(priceDiv.dataset.tryAmount);
+                if (!isNaN(tryAmount) && exchangeRates) {
+                    const rate = getRate(selectedCurrency);
+                    const convertedAmount = tryAmount * rate;
+                    
+                    if (convertedSpan) {
+                        convertedSpan.style.display = 'block';
+                        convertedSpan.textContent = formatPrice(convertedAmount, selectedCurrency);
+                    }
+                }
+            }
+        });
+
+        // Update detail page price
+        const detailPriceWrap = document.querySelector('.detail-price-wrap[data-try-amount]');
+        if (detailPriceWrap) {
+            const convertedSpan = detailPriceWrap.querySelector('.converted-price-detail');
+            if (isTRY) {
+                if (convertedSpan) convertedSpan.style.display = 'none';
+            } else {
+                const tryAmount = parseFloat(detailPriceWrap.dataset.tryAmount);
+                if (!isNaN(tryAmount) && exchangeRates) {
+                    const rate = getRate(selectedCurrency);
+                    const convertedAmount = tryAmount * rate;
+                    if (convertedSpan) {
+                        convertedSpan.style.display = 'block';
+                        convertedSpan.textContent = formatPrice(convertedAmount, selectedCurrency);
+                    }
+                }
+            }
+        }
+    }
+
+    // === MUTATION OBSERVER ===
+
+    function observeDOM() {
         const observer = new MutationObserver((mutations) => {
             for (const mutation of mutations) {
                 for (const node of mutation.addedNodes) {
                     if (node.nodeType !== Node.ELEMENT_NODE) continue;
 
+                    // List view items
                     if (node.classList?.contains('listing-item')) {
                         processListingElement(node);
                     }
-
                     const nestedListings = node.querySelectorAll?.('.listing-item');
                     if (nestedListings) {
                         nestedListings.forEach(processListingElement);
+                    }
+
+                    // Map markers
+                    if (node.classList?.contains('js-price-marker')) {
+                        convertMapMarker(node);
+                    }
+                    const nestedMarkers = node.querySelectorAll?.('.js-price-marker');
+                    if (nestedMarkers) {
+                        nestedMarkers.forEach(convertMapMarker);
+                    }
+
+                    // Map realty cards (popups)
+                    if (node.classList?.contains('map-realty-card__inner')) {
+                        convertMapRealtyCard(node);
+                    }
+                    const nestedCards = node.querySelectorAll?.('.map-realty-card__inner');
+                    if (nestedCards) {
+                        nestedCards.forEach(convertMapRealtyCard);
+                    }
+
+                    // Detail page price
+                    if (node.classList?.contains('detail-price-wrap') || node.querySelector?.('.detail-price-wrap')) {
+                        convertDetailPagePrice();
                     }
                 }
             }
@@ -204,6 +454,8 @@
 
         return observer;
     }
+
+    // === UI ===
 
     function addRateIndicator() {
         const indicator = document.createElement('div');
@@ -246,7 +498,9 @@
 
         if (rates) {
             const currencyInfo = CURRENCIES[selectedCurrency];
-            const inverseRate = (1 / rates[selectedCurrency]).toFixed(2);
+            const rateText = selectedCurrency === 'TRY' 
+                ? `${currencyInfo.flag} Original prices`
+                : `${currencyInfo.flag} 1 ${selectedCurrency} ≈ ${(1 / rates[selectedCurrency]).toFixed(2)} TL`;
 
             indicator.style.background = 'linear-gradient(135deg, #1b5e20 0%, #2e7d32 100%)';
             indicator.innerHTML = `
@@ -261,11 +515,12 @@
                         cursor: pointer;
                         outline: none;
                     ">
+                        <option value="TRY" ${selectedCurrency === 'TRY' ? 'selected' : ''} style="color: black;">🇹🇷 TRY</option>
                         <option value="GBP" ${selectedCurrency === 'GBP' ? 'selected' : ''} style="color: black;">🇬🇧 GBP</option>
                         <option value="USD" ${selectedCurrency === 'USD' ? 'selected' : ''} style="color: black;">🇺🇸 USD</option>
                         <option value="EUR" ${selectedCurrency === 'EUR' ? 'selected' : ''} style="color: black;">🇪🇺 EUR</option>
                     </select>
-                    <span id="fx-rate-display">${currencyInfo.flag} 1 ${selectedCurrency} ≈ ${inverseRate} TL</span>
+                    <span id="fx-rate-display">${rateText}</span>
                 </div>
                 <div style="font-size: 10px; opacity: 0.7; text-align: right; cursor: pointer;" id="fx-close-btn">click to hide</div>
             `;
@@ -292,12 +547,18 @@
 
     function updateRateDisplay(indicator, rates) {
         const currencyInfo = CURRENCIES[selectedCurrency];
-        const inverseRate = (1 / rates[selectedCurrency]).toFixed(2);
         const rateDisplay = indicator.querySelector('#fx-rate-display');
         if (rateDisplay) {
-            rateDisplay.textContent = `${currencyInfo.flag} 1 ${selectedCurrency} ≈ ${inverseRate} TL`;
+            if (selectedCurrency === 'TRY') {
+                rateDisplay.textContent = `${currencyInfo.flag} Original prices`;
+            } else {
+                const inverseRate = (1 / rates[selectedCurrency]).toFixed(2);
+                rateDisplay.textContent = `${currencyInfo.flag} 1 ${selectedCurrency} ≈ ${inverseRate} TL`;
+            }
         }
     }
+
+    // === INIT ===
 
     async function init() {
         console.log('[HepsiemlakFX] Initializing...');
@@ -309,7 +570,10 @@
 
         if (rates) {
             processAllListings();
-            observeListings();
+            processAllMapMarkers();
+            processAllMapRealtyCards();
+            convertDetailPagePrice();
+            observeDOM();
         }
 
         console.log('[HepsiemlakFX] Ready');
