@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hepsiemlak TRY Currency Converter
 // @namespace    http://tampermonkey.net/
-// @version      1.4
+// @version      1.3
 // @description  Convert TRY property prices to GBP/USD/EUR on Hepsiemlak
 // @author       You
 // @match        https://www.hepsiemlak.com/*
@@ -309,6 +309,50 @@
         convertedSpan.textContent = formatPrice(convertedAmount, selectedCurrency);
     }
 
+    // === BIG PHOTO VIEW HANDLING ===
+
+    function convertBigPhotoPrice() {
+        if (!exchangeRates) return;
+
+        const priceDiv = document.querySelector('.big-photo-owner .price');
+        if (!priceDiv || priceDiv.dataset.fxProcessed) return;
+
+        const priceSpan = priceDiv.querySelector('span:first-child');
+        if (!priceSpan) return;
+
+        const priceText = priceSpan.textContent.trim();
+        const tryAmount = parseTurkishNumber(priceText);
+        if (isNaN(tryAmount)) return;
+
+        priceDiv.dataset.fxProcessed = 'true';
+        priceDiv.dataset.tryAmount = tryAmount;
+
+        if (selectedCurrency === 'TRY') {
+            return;
+        }
+
+        const rate = getRate(selectedCurrency);
+        const convertedAmount = tryAmount * rate;
+
+        let convertedSpan = priceDiv.querySelector('.converted-price-bigphoto');
+        if (!convertedSpan) {
+            convertedSpan = document.createElement('div');
+            convertedSpan.className = 'converted-price-bigphoto';
+            convertedSpan.style.cssText = `
+                display: block;
+                color: #2e7d32;
+                font-size: 1em;
+                font-weight: 600;
+                margin-top: 4px;
+            `;
+            priceDiv.appendChild(convertedSpan);
+        }
+
+        convertedSpan.style.display = 'block';
+        convertedSpan.dataset.tryAmount = tryAmount;
+        convertedSpan.textContent = formatPrice(convertedAmount, selectedCurrency);
+    }
+
     // === UPDATE ALL PRICES ===
 
     function getRate(currency) {
@@ -398,6 +442,25 @@
                     if (convertedSpan) {
                         convertedSpan.style.display = 'block';
                         convertedSpan.textContent = formatPrice(convertedAmount, selectedCurrency);
+                     }
+                }
+            }
+        }
+
+        // Update big photo price
+        const bigPhotoPrice = document.querySelector('.big-photo-owner .price[data-try-amount]');
+        if (bigPhotoPrice) {
+            const convertedSpan = bigPhotoPrice.querySelector('.converted-price-bigphoto');
+            if (isTRY) {
+                if (convertedSpan) convertedSpan.style.display = 'none';
+            } else {
+                const tryAmount = parseFloat(bigPhotoPrice.dataset.tryAmount);
+                if (!isNaN(tryAmount) && exchangeRates) {
+                    const rate = getRate(selectedCurrency);
+                    const convertedAmount = tryAmount * rate;
+                    if (convertedSpan) {
+                        convertedSpan.style.display = 'block';
+                        convertedSpan.textContent = formatPrice(convertedAmount, selectedCurrency);
                     }
                 }
             }
@@ -442,6 +505,11 @@
                     // Detail page price
                     if (node.classList?.contains('detail-price-wrap') || node.querySelector?.('.detail-price-wrap')) {
                         convertDetailPagePrice();
+                    }
+
+                    // Big photo view price
+                    if (node.classList?.contains('big-photo-owner') || node.querySelector?.('.big-photo-owner')) {
+                        convertBigPhotoPrice();
                     }
                 }
             }
@@ -573,6 +641,7 @@
             processAllMapMarkers();
             processAllMapRealtyCards();
             convertDetailPagePrice();
+            convertBigPhotoPrice();
             observeDOM();
         }
 
